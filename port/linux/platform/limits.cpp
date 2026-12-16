@@ -185,6 +185,11 @@ extern "C" int PortLimitObjectPool(void)
     return gObjectPool;
 }
 
+extern "C" unsigned int PortLimitStreamingMemory(void)
+{
+    return gStreamingMemory;
+}
+
 void PortLimitsInitialise()
 {
     ReadFile("limit_adjuster.ini");

@@ -25,3 +25,7 @@ void PortLimitsInitialise();
 extern "C" int PortLimitPedPool(void);
 extern "C" int PortLimitVehiclePool(void);
 extern "C" int PortLimitObjectPool(void);
+
+// StreamingMemory from the config in bytes, or 0 when unset. CStreaming::Init2
+// calls this after it sets the game's own default.
+extern "C" unsigned int PortLimitStreamingMemory(void);

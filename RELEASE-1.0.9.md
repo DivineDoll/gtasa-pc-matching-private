@@ -33,9 +33,11 @@ script of their own, the same way Batinato's PS2 recompiled port does it.
 
 **Not supported, and stopped on purpose:** `.asi`, `.dll` and CLEO+ plugins
 (they are x86 Windows code), raw PC memory reads/writes (`0A8C`, `0A8D`,
-`0A96`–`0A98`, `0AC6`–`0AC9`, `0DD8`/`0DD9`), native code calls
-(`0AA2`–`0AA8`, `0DDE`), keyboard checks and audio streams. Scripts that need
-a PC address cannot work here.
+`0AC6`–`0AC9`, `0DD8`/`0DD9`), native code calls (`0AA2`–`0AA8`, `0DDE`),
+and commands for script/file pointers. The pointer commands `0A96`–`0A98`
+and `0AEA`–`0AEC` consume their operands and return `0` instead of a PC
+address; keyboard checks and audio streams answer `false`/`0`. Scripts that
+need a PC address cannot work here.
 
 ### Modloader on Android
 

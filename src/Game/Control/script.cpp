@@ -3930,10 +3930,15 @@ Int8 CRunningScript::ProcessOneCommand()
         return (Int8)PortCleoProcessOpcode(this, CurrentCommand);
 
     // A custom script's jump offsets are from its own bytes. The game's GOTO
-    // family would put a positive offset into main.scm's ScriptSpace.
+    // family would put a positive offset into main.scm's ScriptSpace, and the
+    // terminate commands would remove the thread from lists it is not in.
     if (PortCleoIsScript(this) &&
         (CurrentCommand == COMMAND_GOTO || CurrentCommand == COMMAND_GOSUB ||
-         CurrentCommand == COMMAND_GOTO_IF_FALSE || CurrentCommand == COMMAND_GOTO_IF_TRUE))
+         CurrentCommand == COMMAND_RETURN || CurrentCommand == COMMAND_GOTO_IF_FALSE ||
+         CurrentCommand == COMMAND_GOTO_IF_TRUE || CurrentCommand == COMMAND_TERMINATE_THIS_SCRIPT ||
+         CurrentCommand == COMMAND_START_NEW_SCRIPT || CurrentCommand == COMMAND_LAUNCH_MISSION ||
+         CurrentCommand == COMMAND_TERMINATE_ALL_SCRIPTS_WITH_THIS_NAME ||
+         CurrentCommand == COMMAND_SWITCH_START || CurrentCommand == COMMAND_SWITCH_CONTINUED))
         return (Int8)PortCleoProcessOpcode(this, CurrentCommand);
 #endif
 

@@ -57,6 +57,10 @@
 #include <new>
 #include <stdio.h>
 #include <string.h>
+#if defined(GTA_PORT)
+// port/linux/platform/limits.cpp: StreamingMemory from limit_adjuster.ini, 0 when unset
+extern "C" unsigned int PortLimitStreamingMemory(void);
+#endif
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (850200-8502a0, #383)
 #include "../Vehicles/handlingMgr.h"
 
@@ -2860,6 +2864,10 @@ void CStreaming::Init2()
     ms_pStreamingBuffer[1] = ms_pStreamingBuffer[0] + ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE;
 
     ms_memoryAvailable = STREAMING_DEFAULT_MEMORY;
+#if defined(GTA_PORT)
+    if (PortLimitStreamingMemory())
+        ms_memoryAvailable = PortLimitStreamingMemory();
+#endif
     desiredNumVehiclesLoaded = STREAMING_DEFAULT_VEHICLES_LOADED;
 
     ms_rwObjectInstances.Init(NUM_RW_OBJECT_INSTANCES);

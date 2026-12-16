@@ -105,6 +105,7 @@ bool gScanned;
 bool gStarted;
 CPlayerPed *gLastPlayer;
 UInt32 gShared[kSharedVariables];
+UInt32 gMutex[kSharedVariables];
 bool gWarnedAudio;
 bool gWarnedKey;
 
@@ -580,6 +581,25 @@ void SkipParametersToEnd(CRunningScript *script)
     script->PCPointer++;
 }
 
+// The buffer a string command writes to, and its length: 8 for a short text
+// variable or array element, 16 for a long one. Only SCM text variables and
+// text arrays are accepted; a numeric variable would mean a PC pointer.
+Int32 *StringDestination(CRunningScript *script, int *capacity)
+{
+    UInt8 type = *script->PCPointer;
+    if (type != ARGLIST_GLOBAL_TEXT_LABEL_VARIABLE && type != ARGLIST_LOCAL_TEXT_LABEL_VARIABLE &&
+        type != ARGLIST_GLOBAL_TEXT_LABEL_ARRAY && type != ARGLIST_LOCAL_TEXT_LABEL_ARRAY &&
+        type != ARGLIST_GLOBAL_TEXT_LABEL16_VARIABLE && type != ARGLIST_LOCAL_TEXT_LABEL16_VARIABLE &&
+        type != ARGLIST_GLOBAL_TEXT_LABEL16_ARRAY && type != ARGLIST_LOCAL_TEXT_LABEL16_ARRAY)
+        return NULL;
+    if (type == ARGLIST_GLOBAL_TEXT_LABEL_VARIABLE || type == ARGLIST_LOCAL_TEXT_LABEL_VARIABLE ||
+        type == ARGLIST_GLOBAL_TEXT_LABEL_ARRAY || type == ARGLIST_LOCAL_TEXT_LABEL_ARRAY)
+        *capacity = SCRIPT_TEXT_LABEL_LENGTH;
+    else
+        *capacity = SCRIPT_TEXT_LABEL16_LENGTH;
+    return script->GetPointerToScriptVariable(SCOPE_LOCAL);
+}
+
 // Passes the operand list after 0A92/0A94's file name to the new script's
 // locals, like CLEO does. Text arguments are accepted but arrive empty; the
 // caller's list always ends in a 0, which this consumes.
@@ -610,11 +630,23 @@ void PassArguments(CRunningScript *from, CRunningScript *to)
     from->PCPointer++;
 }
 
+// Appends a number written as decimal digits (a '*' width or precision
+// argument) to a format specifier.
+void AppendNumber(char *spec, int *length, int limit, Int32 number)
+{
+    char digits[16];
+    snprintf(digits, sizeof(digits), "%d", (int)number);
+    for (int i = 0; digits[i] && *length < limit - 1; i++)
+        spec[(*length)++] = digits[i];
+}
+
 // The % formatter CLEO scripts use. It reads its arguments from the script in
-// the order of the conversions, as CLEO does.
-void FormatString(CRunningScript *script, char *out, int capacity, const char *format)
+// the order of the conversions, as CLEO does, including '*' widths and sizes.
+bool FormatString(CRunningScript *script, char *out, int capacity, const char *format)
 {
     int written = 0;
+    if (capacity <= 0)
+        return false;
     while (*format && written < capacity - 1)
     {
         if (*format != '%')
@@ -622,64 +654,93 @@ void FormatString(CRunningScript *script, char *out, int capacity, const char *f
             out[written++] = *format++;
             continue;
         }
-        const char *start = format++;
+        format++;
         if (*format == '%')
         {
             out[written++] = '%';
             format++;
             continue;
         }
-        char spec[32];
-        int specLength = 1;
-        spec[0] = '%';
-        while (*format && strchr("-+ #0", *format) && specLength < 30)
-            spec[specLength++] = *format++;
-        while (*format && ((*format >= '0' && *format <= '9') || *format == '.') && specLength < 30)
-            spec[specLength++] = *format++;
+        char spec[48];
+        int n = 0;
+        spec[n++] = '%';
+        while (*format && strchr("-+ #0", *format) && n < 38)
+            spec[n++] = *format++;
+        if (*format == '*')
+        {
+            format++;
+            AppendNumber(spec, &n, 40, ParamInt(script));
+        }
+        else
+        {
+            while (*format >= '0' && *format <= '9' && n < 38)
+                spec[n++] = *format++;
+        }
+        if (*format == '.')
+        {
+            if (n < 38)
+                spec[n++] = *format++;
+            if (*format == '*')
+            {
+                format++;
+                AppendNumber(spec, &n, 40, ParamInt(script));
+            }
+            else
+            {
+                while (*format >= '0' && *format <= '9' && n < 38)
+                    spec[n++] = *format++;
+            }
+        }
+        while ((*format == 'h' || *format == 'l') && n < 40)
+            spec[n++] = *format++;
         char conversion = *format ? *format++ : 0;
-        spec[specLength++] = conversion;
-        spec[specLength] = 0;
-        (void)start;
+        if (conversion == 0)
+            break;
 
         char temp[512];
         temp[0] = 0;
-        switch (conversion)
-        {
-        case 'd':
-        case 'i':
-        case 'u':
-        case 'x':
-        case 'X':
-        case 'o':
-            snprintf(temp, sizeof(temp), spec, ParamInt(script));
-            break;
-        case 'f':
-        case 'g':
-        case 'e':
-        case 'E':
-            snprintf(temp, sizeof(temp), spec, (double)ParamFloat(script));
-            break;
-        case 'c':
-            snprintf(temp, sizeof(temp), spec, ParamInt(script));
-            break;
-        case 's':
+        if (conversion == 's')
         {
             char text[512];
-            if (ReadString(script, text, sizeof(text)))
-            {
-                spec[specLength - 1] = 's';
-                snprintf(temp, sizeof(temp), spec, text);
-            }
-            break;
+            if (!ReadString(script, text, sizeof(text)))
+                return false;
+            // CLEO copies strings as they are, without width padding
+            for (int i = 0; text[i] && written < capacity - 1; i++)
+                out[written++] = text[i];
+            continue;
         }
-        default:
-            temp[0] = 0;
-            break;
+        if (conversion == 'c')
+        {
+            if (written < capacity - 1)
+                out[written++] = (char)ParamInt(script);
+            continue;
+        }
+        if (strchr("diuoxX", conversion))
+        {
+            spec[n++] = conversion;
+            spec[n] = 0;
+            snprintf(temp, sizeof(temp), spec, (int)ParamInt(script));
+        }
+        else if (strchr("aAeEfFgG", conversion))
+        {
+            spec[n++] = conversion;
+            spec[n] = 0;
+            snprintf(temp, sizeof(temp), spec, (double)ParamFloat(script));
+        }
+        else if (conversion == 'p' || conversion == 'P')
+        {
+            snprintf(temp, sizeof(temp), "%08X", (unsigned)ParamInt(script));
+        }
+        else
+        {
+            // CLEO's default branch consumes one numeric argument
+            ParamInt(script);
         }
         for (int i = 0; temp[i] && written < capacity - 1; i++)
             out[written++] = temp[i];
     }
     out[written] = 0;
+    return true;
 }
 
 std::string FindScriptFile(Thread *thread, const char *name)
@@ -692,6 +753,9 @@ std::string FindScriptFile(Thread *thread, const char *name)
     if (access(candidate.c_str(), R_OK) == 0)
         return candidate;
     candidate = ResolvePath(name);
+    if (access(candidate.c_str(), R_OK) == 0)
+        return candidate;
+    candidate = ResolvePath("CLEO") + "/" + name;
     if (access(candidate.c_str(), R_OK) == 0)
         return candidate;
     return std::string();
@@ -843,6 +907,89 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         script->PCPointer = script->PCStack[--script->StackDepth];
         return true;
 
+    case COMMAND_SWITCH_START:
+    case COMMAND_SWITCH_CONTINUED:
+    {
+        // The game's handler reads the same shared switch table, but jumps
+        // through UpdatePC, which addresses main.scm's ScriptSpace.
+        UInt8 max = opcode == COMMAND_SWITCH_START ? 14 : 18;
+        if (opcode == COMMAND_SWITCH_START)
+        {
+            script->CollectParameters(4);
+            CTheScripts::ValueToCheckInSwitchStatement = ScriptParams[0];
+            CTheScripts::NumberOfEntriesStillToReadForSwitch = ScriptParams[1] * 2;
+            CTheScripts::SwitchDefaultExists = ScriptParams[2] ? TRUE : FALSE;
+            CTheScripts::SwitchDefaultAddress = ScriptParams[3];
+        }
+        script->CollectParameters(max);
+        if (CTheScripts::NumberOfEntriesStillToReadForSwitch > max)
+        {
+            for (Int32 i = 0; i < max; i += 2)
+                CTheScripts::AddToSwitchJumpTable(ScriptParams[i], ScriptParams[i + 1]);
+            CTheScripts::NumberOfEntriesStillToReadForSwitch -= max;
+        }
+        else
+        {
+            for (Int32 i = 0; i < CTheScripts::NumberOfEntriesStillToReadForSwitch; i += 2)
+                CTheScripts::AddToSwitchJumpTable(ScriptParams[i], ScriptParams[i + 1]);
+            CTheScripts::NumberOfEntriesStillToReadForSwitch = 0;
+        }
+        if (CTheScripts::NumberOfEntriesStillToReadForSwitch == 0)
+        {
+            Int32 jump = 0;
+            CTheScripts::UseSwitchJumpTable(&jump);
+            if (!ScriptJump(thread, script, jump))
+            {
+                Log("%s: switch outside the script", thread->name);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    case COMMAND_TERMINATE_THIS_SCRIPT:
+        Log("%s: script ended", thread->name);
+        script->bActive = false;
+        return true;
+
+    case COMMAND_START_NEW_SCRIPT:
+        Log("%s: 004F starts a main.scm script, which a custom script cannot address; "
+            "use 0A92/0A94 instead", thread->name);
+        return false;
+
+    case COMMAND_LAUNCH_MISSION:
+        Log("%s: 00D7 launches a main.scm mission, which a custom script cannot address; "
+            "use 0A94 instead", thread->name);
+        return false;
+
+    case COMMAND_TERMINATE_ALL_SCRIPTS_WITH_THIS_NAME:
+    {
+        char wanted[SCRIPT_TEXT_LABEL_LENGTH + 1];
+        script->ReadTextLabelFromScript(wanted, SCRIPT_TEXT_LABEL_LENGTH);
+        wanted[SCRIPT_TEXT_LABEL_LENGTH] = 0;
+        for (int i = 0; i < SCRIPT_TEXT_LABEL_LENGTH; i++)
+            if (wanted[i] >= 'A' && wanted[i] <= 'Z')
+                wanted[i] = (char)(wanted[i] - 'A' + 'a');
+        for (int i = 0; i < kMaxThreads; i++)
+        {
+            Thread &other = gThreads[i];
+            if (!other.used || !other.active)
+                continue;
+            char named[SCRIPT_TEXT_LABEL_LENGTH + 1];
+            strncpy(named, other.script.ScriptName, SCRIPT_TEXT_LABEL_LENGTH);
+            named[SCRIPT_TEXT_LABEL_LENGTH] = 0;
+            for (int c = 0; named[c]; c++)
+                if (named[c] >= 'A' && named[c] <= 'Z')
+                    named[c] = (char)(named[c] - 'A' + 'a');
+            if (strcmp(named, wanted) == 0)
+            {
+                other.script.bActive = false;
+                other.stop = true;
+            }
+        }
+        return true;
+    }
+
     case 0x0A8C:  // write memory: PC address, refused
     case 0x0A8D:  // read memory: PC address, refused
         Log("%s: opcode %04X (PC memory) is not supported; script stopped", thread->name, (unsigned)opcode);
@@ -880,9 +1027,9 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         return true;
     }
     case 0x0A93:
-    case 0x004E:
         Log("%s: script ended", thread->name);
-        return false;
+        script->bActive = false;
+        return true;
     case 0x0A94:
     {
         char name[260];
@@ -913,7 +1060,8 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         else
         {
             char ignored[260];
-            ReadString(script, ignored, sizeof(ignored));
+            if (!ReadString(script, ignored, sizeof(ignored)))
+                return false;
         }
         return true;
 
@@ -927,7 +1075,17 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         std::string path;
         FILE *file = NULL;
         if (SafeScriptPath(name, path))
+        {
+            bool reading = strchr(mode, 'r') != NULL && strchr(mode, 'w') == NULL && strchr(mode, 'a') == NULL &&
+                           strchr(mode, '+') == NULL;
+            if (reading && access(path.c_str(), R_OK) != 0)
+            {
+                std::string alt = ResolvePath((thread->folder + "/" + name).c_str());
+                if (access(alt.c_str(), R_OK) == 0)
+                    path = alt;
+            }
             file = fopen(path.c_str(), mode);
+        }
         Int32 handle = file ? StoreOpenFile(thread, file) : 0;
         if (file && !handle)
             fclose(file);
@@ -1040,8 +1198,19 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
     {
         char name[260];
         std::string path;
-        bool exists = ReadString(script, name, sizeof(name)) && SafeScriptPath(name, path) &&
-                      access(path.c_str(), R_OK) == 0;
+        bool exists = false;
+        if (!ReadString(script, name, sizeof(name)))
+            return false;
+        if (SafeScriptPath(name, path))
+        {
+            struct stat info;
+            exists = stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+            if (!exists)
+            {
+                std::string alt = ResolvePath((thread->folder + "/" + name).c_str());
+                exists = stat(alt.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+            }
+        }
         SetCondition(script, exists);
         return true;
     }
@@ -1125,6 +1294,11 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         frame.andOrState = script->AndOrState;
         frame.cmpFlag = script->CmpFlag;
         frame.notForLatest = script->NotForLatestExpression;
+        // Like CLEO, the function body starts with a fresh condition state;
+        // 0AB2 feeds its final result back into the caller's expression.
+        script->AndOrState = 0;
+        script->CmpFlag = FALSE;
+        script->NotForLatestExpression = FALSE;
         int keep = count > 32 ? 32 : count;
         for (int i = 0; i < keep; i++)
         {
@@ -1157,21 +1331,30 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
             Log("%s: 0AB2 without a call", thread->name);
             return false;
         }
+        if (count < 0)
+            count = 0;
         if (count > 32)
             count = 32;
-        for (int i = 0; i < count; i++)
-            script->CollectParameters(1);
+        Int32 results[32];
+        for (Int32 i = 0; i < count; i++)
+            results[i] = ParamInt(script);
+        bool functionResult = script->CmpFlag != 0;
         CallFrame &frame = thread->calls[--thread->callDepth];
         memcpy(script->Locals, frame.locals, 32 * sizeof(Int32));
         script->PCPointer = frame.returnAddress;
         script->StackDepth = frame.stackDepth;
-        script->AndOrState = frame.andOrState;
-        script->CmpFlag = frame.cmpFlag;
-        script->NotForLatestExpression = frame.notForLatest;
+        for (Int32 i = 0; i < count; i++)
+            ScriptParams[i] = results[i];
         script->StoreParameters((Int16)count);
         // the call site's return variables are a terminated operand list: after
         // writing the ones the caller has room for, skip the rest and the 0
         SkipParametersToEnd(script);
+        // Evaluate the function's final condition in the caller's expression,
+        // applying the caller's pending AND/OR and NOT around the call.
+        script->AndOrState = frame.andOrState;
+        script->CmpFlag = frame.cmpFlag;
+        script->NotForLatestExpression = frame.notForLatest;
+        script->UpdateCompareFlag(functionResult ? TRUE : FALSE);
         return true;
     }
     case 0x0AB3:
@@ -1233,8 +1416,9 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
     case 0x0ACA:
     {
         char text[512];
-        if (ReadString(script, text, sizeof(text)))
-            CHud::SetHelpMessage(text, false, false, false);
+        if (!ReadString(script, text, sizeof(text)))
+            return false;
+        CHud::SetHelpMessage(text, false, false, false);
         return true;
     }
     case 0x0ACB:
@@ -1279,7 +1463,8 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
             time = (UInt32)ParamInt(script);
         if (opcode == 0x0ACF)
             style = (UInt16)ParamInt(script);
-        FormatString(script, text, sizeof(text), format);
+        if (!FormatString(script, text, sizeof(text), format))
+            return false;
         if (opcode == 0x0ACE)
             CHud::SetHelpMessage(text, false, false, false);
         else if (opcode == 0x0ACF)
@@ -1297,10 +1482,12 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
     case 0x0AD3:
     {
         char format[512];
-        Int32 *destination = script->GetPointerToScriptVariable(SCOPE_LOCAL);
+        int capacity = SCRIPT_TEXT_LABEL16_LENGTH;
+        Int32 *destination = StringDestination(script, &capacity);
         if (!destination || !ReadString(script, format, sizeof(format)))
             return false;
-        FormatString(script, (char *)destination, SCRIPT_TEXT_LABEL16_LENGTH, format);
+        if (!FormatString(script, (char *)destination, capacity, format))
+            return false;
         SkipParametersToEnd(script);
         return true;
     }
@@ -1320,17 +1507,34 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
     {
         Int32 handle = ParamInt(script);
         FILE *file = OpenFileBySlot(thread, handle);
-        SetCondition(script, file ? (feof(file) != 0) : true);
+        SetCondition(script, file ? (ferror(file) != 0 || feof(file) != 0) : true);
         return true;
     }
     case 0x0AD7:
     {
         Int32 handle = ParamInt(script);
-        Int32 *buffer = script->GetPointerToScriptVariable(SCOPE_LOCAL);
+        int capacity = SCRIPT_TEXT_LABEL16_LENGTH;
+        Int32 *buffer = NULL;
+        UInt8 type = *script->PCPointer;
+        if (type >= ARGLIST_VALUE && type <= ARGLIST_LOCAL_ARRAY)
+            script->CollectParameters(1);  // a PC pointer value: consumed, unused
+        else if (type >= ARGLIST_TEXT_LABEL && type <= ARGLIST_LOCAL_TEXT_LABEL16_ARRAY)
+        {
+            if (type == ARGLIST_TEXT_LABEL || type == ARGLIST_LONG_TEXT_LABEL || type == ARGLIST_TEXT_LABEL16)
+            {
+                char ignored[64];
+                if (!ReadString(script, ignored, sizeof(ignored)))
+                    return false;
+            }
+            else
+                buffer = StringDestination(script, &capacity);
+        }
+        else
+            return false;
         Int32 size = ParamInt(script);
         FILE *file = OpenFileBySlot(thread, handle);
-        if (size > kMaxFileBytes)
-            size = kMaxFileBytes;
+        if (size > capacity)
+            size = capacity;
         SetCondition(script, file && buffer && size > 1 && fgets((char *)buffer, (int)size, file) != NULL);
         return true;
     }
@@ -1338,8 +1542,10 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
     {
         Int32 handle = ParamInt(script);
         char text[512];
+        if (!ReadString(script, text, sizeof(text)))
+            return false;
         FILE *file = OpenFileBySlot(thread, handle);
-        bool ok = file && ReadString(script, text, sizeof(text)) && fputs(text, file) >= 0;
+        bool ok = file && fputs(text, file) > 0;
         if (file)
             fflush(file);
         SetCondition(script, ok);
@@ -1351,7 +1557,8 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         char format[512], text[512];
         if (!ReadString(script, format, sizeof(format)))
             return false;
-        FormatString(script, text, sizeof(text), format);
+        if (!FormatString(script, text, sizeof(text), format))
+            return false;
         FILE *file = OpenFileBySlot(thread, handle);
         if (file)
         {
@@ -1367,35 +1574,38 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
     case 0x0ADB:
     {
         Int32 model = ParamInt(script);
-        Int32 *destination = script->GetPointerToScriptVariable(SCOPE_LOCAL);
+        int capacity = SCRIPT_TEXT_LABEL16_LENGTH;
+        Int32 *destination = StringDestination(script, &capacity);
+        if (!destination)
+            return false;
         CBaseModelInfo *info = model >= 0 && model < NUM_MODEL_INFOS ? CModelInfo::GetModelInfo(model) : NULL;
         CVehicleModelInfo *vehicle = info && info->GetModelType() == MI_TYPE_VEHICLE ? (CVehicleModelInfo *)info : NULL;
-        if (destination)
-        {
-            memset(destination, 0, SCRIPT_TEXT_LABEL16_LENGTH);
-            if (vehicle && vehicle->GetGameName())
-                strncpy((char *)destination, vehicle->GetGameName(), SCRIPT_TEXT_LABEL16_LENGTH - 1);
-        }
+        memset(destination, 0, (size_t)capacity);
+        if (vehicle && vehicle->GetGameName())
+            strncpy((char *)destination, vehicle->GetGameName(), (size_t)capacity - 1);
         return true;
     }
     case 0x0ADC:
     {
         char cheat[260];
-        ReadString(script, cheat, sizeof(cheat));
+        if (!ReadString(script, cheat, sizeof(cheat)))
+            return false;
         SetCondition(script, false);
         return true;
     }
     case 0x0ADE:
     {
         char label[16];
-        Int32 *destination = script->GetPointerToScriptVariable(SCOPE_LOCAL);
-        if (destination && ReadString(script, label, sizeof(label)))
-        {
-            memset(destination, 0, SCRIPT_TEXT_LABEL16_LENGTH);
-            char *text = TheText.Get(label);
-            if (text)
-                strncpy((char *)destination, text, SCRIPT_TEXT_LABEL16_LENGTH - 1);
-        }
+        if (!ReadString(script, label, sizeof(label)))
+            return false;
+        int capacity = SCRIPT_TEXT_LABEL16_LENGTH;
+        Int32 *destination = StringDestination(script, &capacity);
+        if (!destination)
+            return false;
+        memset(destination, 0, (size_t)capacity);
+        char *text = TheText.Get(label);
+        if (text)
+            strncpy((char *)destination, text, (size_t)capacity - 1);
         return true;
     }
     case 0x0ADF:
@@ -1411,7 +1621,7 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         float z = ParamFloat(script);
         float radius = ParamFloat(script);
         Int32 next = ParamInt(script);
-        Int32 filter = opcode == 0x0AE1 ? ParamInt(script) : 0;
+        Int32 filter = (opcode == 0x0AE1 || opcode == 0x0AE2) ? ParamInt(script) : 0;
         (void)filter;
         UInt32 *last = opcode == 0x0AE1 ? &thread->lastPed : opcode == 0x0AE2 ? &thread->lastVehicle : &thread->lastObject;
         if (!next)
@@ -1551,13 +1761,13 @@ bool HandleOpcode(Thread *thread, CRunningScript *script, Int32 opcode)
         Int32 index = ParamInt(script);
         Int32 value = ParamInt(script);
         if (index >= 0 && index < kSharedVariables)
-            gShared[index] = (UInt32)value;
+            gMutex[index] = (UInt32)value;
         return true;
     }
     case 0x0DDD:
     {
         Int32 index = ParamInt(script);
-        SetResult(script, index >= 0 && index < kSharedVariables ? (Int32)gShared[index] : 0);
+        SetResult(script, index >= 0 && index < kSharedVariables ? (Int32)gMutex[index] : 0);
         return true;
     }
     default:
@@ -1578,18 +1788,6 @@ extern "C" signed char PortCleoProcessOpcode(CRunningScript *script, int command
     Thread *thread = ThreadFor(script);
     if (!thread)
         return 1;
-
-    // These start code out of main.scm's ScriptSpace, at an offset a custom
-    // script cannot know. CLEO's own 0A92/0A94 are the supported way to start
-    // another script.
-    if (command == COMMAND_START_NEW_SCRIPT || command == COMMAND_LAUNCH_MISSION)
-    {
-        Log("%s: starting a main.scm script (command %04X) is not supported; script stopped", thread->name,
-            (unsigned)command);
-        thread->stop = true;
-        return 1;
-    }
-
     if (HandleOpcode(thread, script, command))
         return 0;
     thread->stop = true;
