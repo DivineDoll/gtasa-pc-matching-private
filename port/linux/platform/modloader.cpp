@@ -817,7 +817,14 @@ void PortModLoaderInitialise()
 
     int plugins = 0;
     for (size_t i = 0; i < files.size(); i++) {
-        std::string rel = files[i].path.substr(root.size() + 1);
+        // relative path: strip whichever scanned root owns this file
+        std::string rel = files[i].path;
+        for (size_t r = 0; r < roots.size(); r++) {
+            if (rel.size() > roots[r].size() + 1 && rel.compare(0, roots[r].size(), roots[r]) == 0 && rel[roots[r].size()] == '/') {
+                rel = rel.substr(roots[r].size() + 1);
+                break;
+            }
+        }
         std::string name = BaseName(files[i].path);
         std::string lower = Normalise(name);
 
@@ -829,11 +836,9 @@ void PortModLoaderInitialise()
         if (FxtFile(lower)) {
             int n = LoadFxtFile(files[i].path, mods.fxt);
             if (n > 0)
-                fprintf(stderr, "modloader: fxt %s: %d entr%s
-", files[i].path.c_str(), n, n == 1 ? "y" : "ies");
+                fprintf(stderr, "modloader: fxt %s: %d entr%s\n", files[i].path.c_str(), n, n == 1 ? "y" : "ies");
             else
-                fprintf(stderr, "modloader: fxt %s: no readable entries
-", files[i].path.c_str());
+                fprintf(stderr, "modloader: fxt %s: no readable entries\n", files[i].path.c_str());
             continue;
         }
 
