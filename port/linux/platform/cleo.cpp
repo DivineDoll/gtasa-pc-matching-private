@@ -233,6 +233,8 @@ void Scan()
     gScanned = true;
 
     ScanFolder(ResolvePath("modloader"), 0);
+    ScanFolder(ResolvePath("scripts"), 0);
+    ScanFolder(ResolvePath("plugins"), 0);
     std::string cleo = ResolvePath("CLEO");
     ScanFolder(cleo, 0);
     if (strcasecmp(cleo.c_str(), ResolvePath("cleo").c_str()) != 0)

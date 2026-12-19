@@ -203,7 +203,7 @@ void PortAsiLoaderInitialise()
     Settings settings;
     ReadGlobalIni("global.ini", settings);
 
-    static const char *const pluginFolders[] = {"scripts", "plugins", "update"};
+    static const char *const pluginFolders[] = {"scripts", "plugins", "update", "modloader"};
     // global.ini may also sit in the plugin folders; later files win
     for (size_t i = 0; i < sizeof(pluginFolders) / sizeof(pluginFolders[0]); i++)
         ReadGlobalIni(std::string(pluginFolders[i]) + "/global.ini", settings);
