@@ -422,33 +422,45 @@ bool ParseFxtLine(const std::string &line, std::string &key, std::string &value)
     text = TrimText(text);
     if (text.empty() || text[0] == '#' || text[0] == ';' || text[0] == '/' || text[0] == '[')
         return false;
-    size_t split = text.find_first_of(" 	");
+    size_t split = text.find_first_of(" \t");
     if (split == std::string::npos || split == 0)
         return false;
     key = LowerText(text.substr(0, split));
     size_t v = split;
-    while (v < text.size() && (text[v] == ' ' || text[v] == '	'))
+    while (v < text.size() && (text[v] == ' ' || text[v] == '\t'))
         v++;
     value = text.substr(v);
-    // trim a trailing CR
-    if (!value.empty() && value[value.size() - 1] == '
-')
+    while (!value.empty() && (value[value.size() - 1] == '\r' || value[value.size() - 1] == '\n'))
         value.erase(value.size() - 1);
     return !key.empty();
 }
 
 int LoadFxtFile(const std::string &path, std::map<std::string, std::string> &out)
 {
-    std::vector<std::string> lines;
-    if (!ReadLines(path, lines))
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file)
         return 0;
+    std::string all;
+    char buffer[4096];
+    size_t got;
+    while ((got = fread(buffer, 1, sizeof(buffer), file)) > 0)
+        all.append(buffer, got);
+    fclose(file);
     int added = 0;
-    for (size_t i = 0; i < lines.size(); i++) {
+    size_t startp = 0;
+    while (startp < all.size()) {
+        size_t end = all.find('\n', startp);
+        std::string line = all.substr(startp, end == std::string::npos ? std::string::npos : end - startp);
+        if (!line.empty() && line[line.size() - 1] == '\r')
+            line.erase(line.size() - 1);
         std::string key, value;
-        if (ParseFxtLine(lines[i], key, value)) {
+        if (ParseFxtLine(line, key, value)) {
             out[key] = value;
             added++;
         }
+        if (end == std::string::npos)
+            break;
+        startp = end + 1;
     }
     return added;
 }
