@@ -729,7 +729,7 @@ public class GateActivity extends Activity {
         out.append(files ? "Game files found \u2713" : "Game files not found");
         out.append('\n').append(dir.getAbsolutePath());
         out.append('\n').append(access ? "Storage access: granted" : "Storage access: needed");
-        out.append('\n').append("Unmodded build \u00b7 modloader removed");
+        out.append('\n').append("Modloader enabled \u00b7 FXT + data merge active");
         status.setText(out.toString());
         status.setTextColor(files && access ? 0xFF9BE59B : 0xFFFFC777);
     }

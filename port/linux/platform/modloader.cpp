@@ -97,6 +97,8 @@ struct Mods {
     std::map<std::string, std::string> models;   // "infernus.dff" -> mod file
     // data files a mod ships only part of: every mod's copy, in load order
     std::map<std::string, std::vector<std::string> > merge;  // "data/handling.cfg" -> mod files
+    // text overrides from .fxt files (PC CLEO/modloader text): KEY -> value
+    std::map<std::string, std::string> fxt;
     std::string image;                           // what PortModLoaderImageName returns
     bool ready;
 
@@ -400,6 +402,57 @@ std::string LowerText(std::string text)
     return text;
 }
 
+bool FxtFile(const std::string &name)
+{
+    size_t dot = name.rfind('.');
+    if (dot == std::string::npos)
+        return false;
+    return LowerText(name.substr(dot + 1)) == "fxt";
+}
+
+// A .fxt line is "KEY<TAB or space>text" (or "KEY text"). '#' / ';' comment
+// lines and blank lines are ignored. The key is lowercased for lookup.
+bool ParseFxtLine(const std::string &line, std::string &key, std::string &value)
+{
+    // strip UTF-8 BOM on the first line
+    std::string text = line;
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB &&
+        (unsigned char)text[2] == 0xBF)
+        text.erase(0, 3);
+    text = TrimText(text);
+    if (text.empty() || text[0] == '#' || text[0] == ';' || text[0] == '/' || text[0] == '[')
+        return false;
+    size_t split = text.find_first_of(" 	");
+    if (split == std::string::npos || split == 0)
+        return false;
+    key = LowerText(text.substr(0, split));
+    size_t v = split;
+    while (v < text.size() && (text[v] == ' ' || text[v] == '	'))
+        v++;
+    value = text.substr(v);
+    // trim a trailing CR
+    if (!value.empty() && value[value.size() - 1] == '
+')
+        value.erase(value.size() - 1);
+    return !key.empty();
+}
+
+int LoadFxtFile(const std::string &path, std::map<std::string, std::string> &out)
+{
+    std::vector<std::string> lines;
+    if (!ReadLines(path, lines))
+        return 0;
+    int added = 0;
+    for (size_t i = 0; i < lines.size(); i++) {
+        std::string key, value;
+        if (ParseFxtLine(lines[i], key, value)) {
+            out[key] = value;
+            added++;
+        }
+    }
+    return added;
+}
+
 bool SkippedLine(const std::string &line)
 {
     std::string text = TrimText(line);
@@ -454,9 +507,18 @@ bool MergeableFile(const std::string &gamePath)
 {
     if (gamePath.compare(0, 5, "data/") != 0)
         return false;
+    // Flat, line-independent data files: a mod can ship only the lines it changes.
+    // Sectioned/multi-line formats (weapon.dat, melee.dat, carmods.dat, object.dat,
+    // fistfite.dat, clothes.dat, timecyc, IDE/IPL, water, plants, popcycle...) are
+    // intentionally NOT merged line-by-line here; a mod should ship them whole and
+    // the normal file override will replace them.
     static const char *const names[] = {
-        "gta.dat", "default.dat", "handling.cfg", "pedstats.dat", "surface.dat",
-        "surfinfo.dat", "surfaud.dat",
+        "gta.dat", "default.dat",
+        "handling.cfg", "pedstats.dat", "pedgrp.dat",
+        "carcols.dat", "cargrp.dat", "vehiclemods.dat",
+        "ar_stats.dat", "shopping.dat", "statdisp.dat",
+        "surface.dat", "surfinfo.dat", "surfaud.dat",
+        "ped.dat",
     };
     std::string base = BaseName(gamePath);
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
@@ -676,6 +738,7 @@ void PortModLoaderInitialise()
     mods.byBase.clear();
     mods.models.clear();
     mods.merge.clear();
+    mods.fxt.clear();
     mods.image.clear();
     mods.ready = false;
 
@@ -686,30 +749,51 @@ void PortModLoaderInitialise()
     }
     std::string base(working);
 
-    // the folder as it is on disk (any case), made absolute
-    std::string found = ResolvePath("modloader");
-    if (found.empty() || (found.size() == 1 && found[0] == '/')) {
+    // Scan both "modloader" and "cleo" folders (common mod layouts).
+    std::vector<std::string> roots;
+    const char *rootNames[] = {"modloader", "cleo"};
+    for (size_t r = 0; r < sizeof(rootNames) / sizeof(rootNames[0]); r++) {
+        std::string found = ResolvePath(rootNames[r]);
+        if (found.empty() || (found.size() == 1 && found[0] == '/'))
+            continue;
+        std::string root = found[0] == '/' ? found : base + "/" + found;
+        DIR *test = opendir(root.c_str());
+        if (!test)
+            continue;
+        closedir(test);
+        roots.push_back(root);
+    }
+    if (roots.empty()) {
         mods.ready = true;
         return;
     }
-    std::string root = found[0] == '/' ? found : base + "/" + found;
 
-    DIR *test = opendir(root.c_str());
-    if (!test) {
-        mods.ready = true;
-        return;
+    // modloader.ini is read from the main modloader folder (PC modloader format)
+    ModSettings settings;
+    {
+        std::string iniRoot = roots[0];
+        std::string found = ResolvePath("modloader");
+        if (!found.empty() && !(found.size() == 1 && found[0] == '/'))
+            iniRoot = found[0] == '/' ? found : base + "/" + found;
+        settings = ReadModSettings(iniRoot + "/modloader.ini");
     }
-    closedir(test);
 
-    ModSettings settings = ReadModSettings(root + "/modloader.ini");
-
-    std::vector<std::string> collected;
-    CollectFiles(root, collected);
+    struct FoundFile { std::string root; std::string path; };
+    std::vector<FoundFile> collected;
+    for (size_t r = 0; r < roots.size(); r++) {
+        std::vector<std::string> filesInRoot;
+        CollectFiles(roots[r], filesInRoot);
+        for (size_t i = 0; i < filesInRoot.size(); i++) {
+            FoundFile ff; ff.root = roots[r]; ff.path = filesInRoot[i];
+            collected.push_back(ff);
+        }
+    }
+    // for modloader.ini naming/rel paths we use each file's own root
     std::vector<ModFile> files;
     std::set<std::string> ignoredNames;
     for (size_t i = 0; i < collected.size(); i++) {
-        std::string rel = collected[i].substr(root.size() + 1);
-        if (rel == "modloader.ini")
+        std::string rel = collected[i].path.substr(collected[i].root.size() + 1);
+        if (LowerText(rel) == "modloader.ini")
             continue;
         std::string mod = ModNameOf(rel);
         if (settings.ignored.count(mod)) {
@@ -719,7 +803,7 @@ void PortModLoaderInitialise()
         ModFile file;
         std::map<std::string, int>::const_iterator priority = settings.priority.find(mod);
         file.priority = priority != settings.priority.end() ? priority->second : 0;
-        file.path = collected[i];
+        file.path = collected[i].path;
         files.push_back(file);
     }
     std::sort(files.begin(), files.end(), ModFileBefore);
@@ -739,6 +823,17 @@ void PortModLoaderInitialise()
 
         if (PluginFile(lower)) {
             plugins++;
+            continue;
+        }
+
+        if (FxtFile(lower)) {
+            int n = LoadFxtFile(files[i].path, mods.fxt);
+            if (n > 0)
+                fprintf(stderr, "modloader: fxt %s: %d entr%s
+", files[i].path.c_str(), n, n == 1 ? "y" : "ies");
+            else
+                fprintf(stderr, "modloader: fxt %s: no readable entries
+", files[i].path.c_str());
             continue;
         }
 
@@ -826,8 +921,9 @@ void PortModLoaderInitialise()
     }
 
     mods.ready = true;
-    fprintf(stderr, "modloader: %d files, %d models, %d data file%s merged%s%s\n", (int)files.size(),
-            (int)mods.models.size(), merged, merged == 1 ? "" : "s",
+    fprintf(stderr, "modloader: %d files, %d models, %d data file%s merged, %d fxt text%s%s%s\n", (int)files.size(),
+            (int)mods.models.size(), merged, merged == 1 ? "" : "s", (int)mods.fxt.size(),
+            mods.fxt.size() == 1 ? "" : "s",
             mods.image.empty() ? "" : ", image ", mods.image.empty() ? "" : mods.image.c_str());
     if (plugins > 0)
         fprintf(stderr, "modloader: %d PC .asi/CLEO plugin%s skipped (x86 Windows code cannot run on arm64)\n", plugins,
@@ -838,6 +934,17 @@ extern "C" const char *PortModLoaderImageName()
 {
     Mods &mods = TheMods();
     return mods.ready && !mods.image.empty() ? mods.image.c_str() : NULL;
+}
+
+extern "C" const char *PortModLoaderFxt(const char *key)
+{
+    Mods &mods = TheMods();
+    if (!mods.ready || !key || !*key)
+        return NULL;
+    std::map<std::string, std::string>::const_iterator it = mods.fxt.find(LowerText(key));
+    if (it == mods.fxt.end())
+        return NULL;
+    return it->second.c_str();
 }
 
 const char *PortModLoaderFile(const char *path)

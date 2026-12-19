@@ -37,3 +37,8 @@ extern "C" const char *PortModLoaderImageName();
 // replace it. Only for read-only opens: a save or a setting is never diverted.
 // Called by the platform's fopen and CreateFileA (win32.cpp).
 const char *PortModLoaderFile(const char *path);
+
+// A text override from a mod's .fxt file (KEY<TAB>text), or NULL when no mod
+// defines the key. The key is matched case-insensitively. The returned pointer
+// stays valid for the life of the game. Called by CText::Get (GTA_PORT).
+extern "C" const char *PortModLoaderFxt(const char *key);

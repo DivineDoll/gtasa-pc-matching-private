@@ -12,6 +12,10 @@
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
 
+#if defined(GTA_PORT)
+extern "C" const char *PortModLoaderFxt(const char *key);
+#endif
+
 // Android's, in its order
 CText TheText;
 char gGxtString[GXT_STRING_LENGTH];
@@ -716,6 +720,20 @@ char *CText::Get(const char *Ident)
         memcpy(GxtErrorString, ErrorString, sizeof(GxtErrorString));
         return GxtErrorString;
     }
+
+#if defined(GTA_PORT)
+    // Modloader FXT text override (PC CLEO/modloader-style): a mod can add or replace a
+    // GXT string by key. Returned as a static buffer because CText::Get returns char*.
+    {
+        const char *fxt = PortModLoaderFxt(Ident);
+        if (fxt) {
+            static char gFxtString[GXT_STRING_LENGTH];
+            strncpy(gFxtString, fxt, sizeof(gFxtString) - 1);
+            gFxtString[sizeof(gFxtString) - 1] = 0;
+            return gFxtString;
+        }
+    }
+#endif
 
     pReturnText = KeyArray.Search(Ident, &Found);
 
